@@ -1,65 +1,81 @@
-/**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://unistyl.es/), etc.
- */
 
-import '@/global.css';
+export type ThemeColors = {
+  background: string;
+  surface: string;
+  surfaceSecondary: string;
+  text: string;
+  secondary: string;
+  muted: string;
+  border: string;
+  accent: string;
+  accentDark: string;
+  accentSoft: string;
+  header: string;
+  tabBar: string;
+  tabInactive: string;
+  input: string;
+  danger: string;
+  overlay: string;
+};
 
-import { Platform } from 'react-native';
+export const lightColors: ThemeColors = {
+  background: '#F5F8F5',
+  surface: '#FFFFFF',
+  surfaceSecondary: '#E9F3EC',
+  text: '#19392D',
+  secondary: '#708077',
+  muted: '#94A29A',
+  border: '#E2EAE4',
+  accent: '#16845B',
+  accentDark: '#174F3B',
+  accentSoft: '#E9F3EC',
+  header: '#FFFFFF',
+  tabBar: '#FFFFFF',
+  tabInactive: '#849189',
+  input: '#FFFFFF',
+  danger: '#E53950',
+  overlay: 'rgba(0,0,0,0.42)',
+};
 
-export const Colors = {
-  light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
-  },
-  dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
-  },
-} as const;
+// System saat perangkat menggunakan Dark Mode:
+// Header dan footer gelap, tetapi konten tetap terang.
+export const systemDarkColors: ThemeColors = {
+  ...lightColors,
+  header: '#1A3025',
+  tabBar: '#1A3025',
+  border: '#344D40',
+  accentDark: '#D8EEAE',
+  accentSoft: '#304B3C',
+  tabInactive: '#A8B9AE',
+};
 
-export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
+// Dark Mode yang dipilih secara manual:
+// Seluruh konten menggunakan tema gelap.
+export const darkColors: ThemeColors = {
+  background: '#14251D',
+  surface: '#20372C',
+  surfaceSecondary: '#304B3C',
+  text: '#F0F5F1',
+  secondary: '#A8B9AE',
+  muted: '#82958A',
+  border: '#344D40',
+  accent: '#62C995',
+  accentDark: '#D8EEAE',
+  accentSoft: '#304B3C',
+  header: '#1A3025',
+  tabBar: '#1A3025',
+  tabInactive: '#A8B9AE',
+  input: '#20372C',
+  danger: '#FF7182',
+  overlay: 'rgba(0,0,0,0.62)',
+};
 
-export const Fonts = Platform.select({
-  ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
-    serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
-    mono: 'ui-monospace',
-  },
-  default: {
-    sans: 'normal',
-    serif: 'serif',
-    rounded: 'normal',
-    mono: 'monospace',
-  },
-  web: {
-    sans: 'var(--font-display)',
-    serif: 'var(--font-serif)',
-    rounded: 'var(--font-rounded)',
-    mono: 'var(--font-mono)',
-  },
-});
-
-export const Spacing = {
-  half: 2,
-  one: 4,
-  two: 8,
-  three: 16,
-  four: 24,
-  five: 32,
-  six: 64,
-} as const;
-
-export const BottomTabInset = Platform.select({ ios: 50, android: 80 }) ?? 0;
-export const MaxContentWidth = 800;
+export const typography = {
+  pageTitle: 24,
+  sectionTitle: 16,
+  cardTitle: 15,
+  body: 14,
+  secondary: 13,
+  caption: 11,
+  button: 14,
+};
