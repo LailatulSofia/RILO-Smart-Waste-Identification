@@ -31,6 +31,16 @@ type Category =
 
 type FilterKey = 'Semua' | Category | 'Favorit';
 
+type HistoryTranslation = {
+  object_name?: string;
+  material_type?: string;
+};
+
+type HistoryTranslations = {
+  id?: HistoryTranslation;
+  en?: HistoryTranslation;
+};
+
 type HistoryItem = {
   id: string;
   user_id: string;
@@ -42,6 +52,7 @@ type HistoryItem = {
   created_at: string;
   is_favorite: boolean;
   image_url: string | null;
+  translations?: HistoryTranslations | null;
 };
 
 type DialogState = {
@@ -212,7 +223,7 @@ export default function RiwayatScreen() {
 
   const fetchHistory = useCallback(async () => {
     try {
-      setError('');
+      setError("");
 
       const { data: sessionData, error: sessionError } =
         await supabase.auth.getSession();
@@ -230,16 +241,16 @@ export default function RiwayatScreen() {
       }
 
       if (!user) {
-        throw new Error('User session not found');
+        throw new Error("User session not found");
       }
 
       const { data, error: queryError } = await supabase
-        .from('riwayat_identifikasi')
+        .from("riwayat_identifikasi")
         .select(
-          'id, user_id, object_name, material_type, category, is_uncertain, image_path, created_at, is_favorite',
+          "id, user_id, object_name, material_type, category, is_uncertain, image_path, created_at, is_favorite, translations"
         )
-        .eq('user_id', user.id)
-        .order('created_at', { ascending: false });
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false });
 
       if (queryError) throw queryError;
 
@@ -251,32 +262,55 @@ export default function RiwayatScreen() {
 
           if (record.image_path) {
             const { data: imageData } = await supabase.storage
-              .from('foto-sampah')
+              .from("foto-sampah")
               .createSignedUrl(record.image_path, 3600);
 
             imageUrl = imageData?.signedUrl ?? null;
           }
 
+          const translationsData =
+            record.translations as HistoryTranslations | null;
+
+          const localized =
+            language === "en"
+              ? translationsData?.en
+              : translationsData?.id;
+
+          const fallback = translationsData?.id;
+
+          const selected = localized || fallback;
+
           return {
-            ...record,
+            id: record.id,
+            user_id: record.user_id,
+
             object_name:
+              selected?.object_name ||
               record.object_name ||
-              (isEnglish ? 'Unknown object' : 'Objek tidak dikenal'),
-            material_type: record.material_type || '',
-            category: record.category || '',
+              (isEnglish ? "Unknown object" : "Objek tidak dikenal"),
+
+            material_type:
+              selected?.material_type ||
+              record.material_type ||
+              "",
+
+            category: record.category || "",
             is_uncertain: record.is_uncertain ?? false,
+            image_path: record.image_path,
+            created_at: record.created_at,
             is_favorite: record.is_favorite ?? false,
             image_url: imageUrl,
+            translations: translationsData,
           };
         }),
       );
 
       setRecords(recordsWithImages);
     } catch (err) {
-      console.error('Gagal memuat riwayat:', err);
+      console.error("Gagal memuat riwayat:", err);
       setError(text.loadError);
     }
-  }, [isEnglish, text.loadError]);
+  }, [isEnglish, language, text.loadError]);
 
   useFocusEffect(
     useCallback(() => {

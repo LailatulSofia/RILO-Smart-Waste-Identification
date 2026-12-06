@@ -17,6 +17,14 @@ import { useAppSettings } from "@/contexts/app-settings-context";
 import { lightColors, darkColors } from "@/constants/theme";
 import { supabase } from "@/lib/supabase";
 
+type ResultLanguage = {
+  object_name?: string;
+  material_type?: string;
+  material_characteristics?: string[];
+  management_guide?: string[];
+  tips?: string[];
+};
+
 type IdentificationResult = {
   id: string;
   object_name: string;
@@ -148,58 +156,75 @@ export default function HasilIdentifikasiScreen() {
       setImageUrl(null);
       setImageError(false);
 
-      // 1. Memastikan pengguna memiliki sesi.
       const {
         data: sessionData,
         error: sessionError,
       } = await supabase.auth.getSession();
 
-      if (sessionError) {
-        throw sessionError;
-      }
+      if (sessionError) throw sessionError;
 
       if (!sessionData.session) {
         throw new Error(text.noSession);
       }
 
-      // 2. Mengambil data hasil identifikasi.
-      const {
-        data,
-        error: queryError,
-      } = await supabase
+      const { data, error: queryError } = await supabase
         .from("riwayat_identifikasi")
         .select("*")
         .eq("id", resultId)
         .single();
 
-      if (queryError) {
-        throw queryError;
-      }
+      if (queryError) throw queryError;
+      if (!data) throw new Error(text.noResult);
 
-      if (!data) {
-        throw new Error(text.noResult);
-      }
+      // Ambil konten berdasarkan bahasa aplikasi.
+      const allTranslations = data.translations as
+        | { id?: ResultLanguage; en?: ResultLanguage }
+        | null;
+
+      const localized =
+        language === "en"
+          ? allTranslations?.en
+          : allTranslations?.id;
+
+      // Fallback untuk data lama yang belum mempunyai translations.
+      const fallback = allTranslations?.id;
+
+      const selected = localized || fallback;
 
       setResult({
         id: data.id,
-        object_name: data.object_name || text.categoryUnknown,
-        material_type: data.material_type || text.categoryUnknown,
+        object_name:
+          selected?.object_name ||
+          data.object_name ||
+          text.categoryUnknown,
+
+        material_type:
+          selected?.material_type ||
+          data.material_type ||
+          text.categoryUnknown,
+
         category: data.category || "Tidak diketahui",
         is_uncertain: Boolean(data.is_uncertain),
-        material_characteristics: Array.isArray(
-          data.material_characteristics,
-        )
-          ? data.material_characteristics
-          : [],
-        management_guide: Array.isArray(data.management_guide)
-          ? data.management_guide
-          : [],
-        tips: Array.isArray(data.tips) ? data.tips : [],
+
+        material_characteristics:
+          selected?.material_characteristics ||
+          data.material_characteristics ||
+          [],
+
+        management_guide:
+          selected?.management_guide ||
+          data.management_guide ||
+          [],
+
+        tips:
+          selected?.tips ||
+          data.tips ||
+          [],
+
         image_path: data.image_path || "",
         created_at: data.created_at || "",
       });
 
-      // 3. Membuat URL sementara untuk foto Storage.
       if (data.image_path) {
         const {
           data: imageData,
@@ -215,15 +240,21 @@ export default function HasilIdentifikasiScreen() {
         }
       }
 
-      console.log("HASIL IDENTIFIKASI BERHASIL DIMUAT:", data);
+      console.log(
+        "HASIL IDENTIFIKASI BERHASIL DIMUAT:",
+        {
+          id: data.id,
+          language,
+          translations: data.translations,
+        },
+      );
     } catch (err: any) {
       console.error("GAGAL MEMUAT HASIL:", err);
-
       setError(err?.message || text.loadError);
     } finally {
       setLoading(false);
     }
-  }, [id, text]);
+  }, [id, language, text]);
 
   useEffect(() => {
     loadResult();

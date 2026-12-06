@@ -1,7 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { withSupabase } from "npm:@supabase/server@1";
 
-// Tipe konteks Supabase Edge Function
 type SupabaseContext = {
   userClaims?: {
     id?: string;
@@ -9,24 +8,23 @@ type SupabaseContext = {
   supabase: any;
 };
 
-// ==========================================
-// 1. KONFIGURASI
-// ==========================================
-
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const GROQ_MODEL = "qwen/qwen3.8-27b";
-const BUCKET_NAME = "foto-sampah";
-
 type WasteCategory = "Organik" | "Daur Ulang" | "Residu" | "B3/Khusus";
 
-interface IdentificationResult {
+interface LanguageResult {
   object_name: string;
   material_type: string;
-  category: WasteCategory;
-  is_uncertain: boolean;
   material_characteristics: string[];
   management_guide: string[];
   tips: string[];
+}
+
+interface IdentificationResult {
+  category: WasteCategory;
+  is_uncertain: boolean;
+  translations: {
+    id: LanguageResult;
+    en: LanguageResult;
+  };
 }
 
 class UpstreamApiError extends Error {
@@ -39,151 +37,157 @@ class UpstreamApiError extends Error {
   }
 }
 
+const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_MODEL = "qwen/qwen3.8-27b";
+const BUCKET_NAME = "foto-sampah";
+
 // ==========================================
-// 2. PROMPT IDENTIFIKASI AI
+// 1. PROMPT AI — DUA BAHASA SEKALIGUS
 // ==========================================
 
-const PROMPT = `
+function createPrompt(): string {
+  return `
 Kamu adalah sistem identifikasi dan edukasi pengelolaan sampah
 untuk aplikasi RILO.
 
-Tugasmu adalah menganalisis gambar yang diberikan dan menghasilkan
-informasi identifikasi serta panduan pengelolaan yang spesifik
-berdasarkan objek yang terlihat.
+Analisis gambar yang diberikan. Hasilkan identifikasi dan panduan
+pengelolaan sampah dalam DUA BAHASA sekaligus:
+1. Bahasa Indonesia dengan kode "id".
+2. Bahasa Inggris dengan kode "en".
 
-Jangan memberikan panduan umum yang sama untuk semua objek.
-Setiap panduan harus disesuaikan dengan jenis objek, material,
-dan karakteristik sampah yang berhasil diidentifikasi.
+Kedua versi harus menjelaskan objek dan hasil analisis yang SAMA.
+Jangan membuat hasil identifikasi yang berbeda antara kedua bahasa.
 
-HASIL ANALISIS YANG WAJIB DIHASILKAN:
+INFORMASI YANG WAJIB DIHASILKAN:
 
 1. object_name
-Nama objek utama yang terlihat pada gambar.
-Gunakan nama yang spesifik dan mudah dipahami.
+Nama objek utama yang terlihat. Gunakan nama spesifik dan mudah dipahami.
 
 2. material_type
-Jenis material penyusun objek.
-Jika terdiri dari beberapa material, sebutkan material utama
-dan komponen lainnya jika dapat dikenali dari gambar.
+Jenis material penyusun objek. Jika terdiri dari beberapa material,
+sebutkan material utama dan komponen lainnya jika dapat dikenali.
 
 ATURAN KHUSUS IDENTIFIKASI:
-- Sticky note atau kertas catatan tempel umumnya terbuat dari
-  kertas dengan lapisan perekat pada salah satu sisinya.
+- Sticky note atau kertas catatan tempel umumnya terbuat dari kertas
+  dengan lapisan perekat pada salah satu sisinya.
 - Jangan mengidentifikasi sticky note sebagai stiker plastik
   hanya karena memiliki perekat.
 - Stiker dapat terbuat dari kertas atau bahan plastik seperti vinil.
-- Bedakan kertas catatan tempel, label kertas, dan stiker plastik
-  berdasarkan bentuk serta karakteristik yang terlihat.
+- Bedakan kertas catatan tempel, label kertas, dan stiker plastik.
 - Jika material tidak terlihat jelas, jangan menebaknya.
-- Jangan menyatakan suatu benda berbahan plastik hanya karena
-  permukaannya terlihat mengilap.
+- Jangan menyatakan benda berbahan plastik hanya karena permukaannya mengilap.
 
 3. category
-Tentukan satu kategori pemilahan:
-- Organik: sisa makanan, daun, kulit buah, dan bahan organik.
-- Daur Ulang: kertas, kardus, plastik, kaca, dan logam
-  yang dapat didaur ulang.
-- Residu: sampah yang sulit didaur ulang.
-- B3/Khusus: baterai, lampu, limbah elektronik, bahan kimia,
+
+Pilih SATU kategori dengan nilai persis berikut:
+- "Organik": sisa makanan, daun, kulit buah, dan bahan organik.
+- "Daur Ulang": kertas, kardus, plastik, kaca, dan logam yang dapat didaur ulang.
+- "Residu": sampah yang sulit didaur ulang.
+- "B3/Khusus": baterai, lampu, limbah elektronik, bahan kimia,
   dan sampah berbahaya lainnya.
 
-Untuk perangkat elektronik, baterai, dan benda yang mengandung
-komponen berbahaya, pertimbangkan kategori B3/Khusus.
-
-Jangan menganggap semua plastik atau logam otomatis dapat didaur ulang.
-Pertimbangkan kondisi material dan kemungkinan penerimaan fasilitas
-daur ulang.
+PENTING:
+- category selalu menggunakan bahasa Indonesia.
+- Jangan menerjemahkan nilai kategori.
+- Perangkat elektronik, baterai, dan benda dengan komponen berbahaya
+  perlu dipertimbangkan sebagai B3/Khusus.
+- Jangan menganggap semua plastik atau logam otomatis dapat didaur ulang.
+- Pertimbangkan kondisi material dan penerimaan fasilitas daur ulang.
 
 4. is_uncertain
-Gunakan true jika objek atau material tidak dapat dikenali
-dengan cukup yakin.
+Gunakan true jika objek atau material tidak dapat dikenali dengan cukup yakin.
 Gunakan false jika objek dapat dikenali dengan baik.
 
 5. material_characteristics
-Berikan 2 sampai 4 poin karakteristik material objek.
-Poin harus menjelaskan sifat atau komponen objek yang relevan
-terhadap pengelolaannya.
+Berikan 2 sampai 4 poin karakteristik material.
+Jelaskan sifat atau komponen objek yang relevan dengan pengelolaannya.
 Jangan mengarang komponen yang tidak dapat dipastikan dari gambar.
 
 6. management_guide
-Berikan 3 sampai 5 langkah pengelolaan yang konkret dan spesifik
-terhadap objek yang diidentifikasi.
+Berikan 3 sampai 5 langkah pengelolaan yang konkret dan spesifik.
 
-Contoh:
-- Mouse komputer: pisahkan sebagai limbah elektronik,
-  jangan dibuang ke sampah biasa, dan salurkan ke fasilitas
-  pengumpulan e-waste yang sesuai.
-- Botol plastik: kosongkan isinya, bilas, keringkan,
-  dan pisahkan untuk pengumpulan daur ulang.
-- Kulit pisang: pisahkan dari sampah anorganik dan dapat
-  dimanfaatkan sebagai bahan kompos.
-- Baterai: jangan dibakar, jangan dibongkar, dan kumpulkan
-  secara terpisah untuk disalurkan ke fasilitas pengelolaan
-  baterai bekas.
-- Sticky note: pisahkan dari sampah organik, lepaskan bagian
-  perekat jika memungkinkan tanpa merusak kertas, dan periksa
+Contoh referensi:
+- Mouse komputer: pisahkan sebagai limbah elektronik dan salurkan
+  ke fasilitas pengumpulan e-waste yang sesuai.
+- Botol plastik: kosongkan isinya, bilas, keringkan, dan pisahkan
+  untuk pengumpulan daur ulang.
+- Kulit pisang: pisahkan dari sampah anorganik dan dapat dimanfaatkan
+  sebagai bahan kompos.
+- Baterai: jangan dibakar atau dibongkar. Kumpulkan secara terpisah.
+- Sticky note: lepaskan bagian perekat jika memungkinkan dan periksa
   penerimaan kertas berperekat di fasilitas daur ulang setempat.
 
-Contoh di atas hanya referensi.
 Jangan menyalin panduan yang sama untuk objek berbeda.
 
 7. tips
 Berikan 1 sampai 3 tips singkat yang relevan dengan objek.
-Tips harus membantu pengguna melakukan pemilahan atau
-penanganan sampah dengan lebih tepat.
 
-ATURAN PENTING:
-- Semua poin harus menggunakan bahasa Indonesia yang jelas.
-- Setiap langkah harus berupa satu instruksi yang berdiri sendiri.
-- Jangan menggabungkan seluruh panduan menjadi satu paragraf.
-- Jangan memberikan informasi pengelolaan yang tidak relevan
-  dengan objek.
+ATURAN BAHASA:
+- translations.id harus seluruhnya menggunakan Bahasa Indonesia.
+- translations.en harus seluruhnya menggunakan Bahasa Inggris.
+- Terjemahkan makna secara alami, bukan sekadar menerjemahkan kata demi kata.
+- Jangan mencampur bahasa dalam satu versi.
+- Nama properti JSON harus tetap sama.
+- Kedua versi harus memiliki jumlah poin yang sama dan informasi yang setara.
+
+ATURAN KEAMANAN:
+- Jangan memberikan panduan yang tidak relevan dengan objek.
 - Jangan mengarang tempat pengumpulan atau fasilitas tertentu.
 - Jangan menyarankan pembongkaran perangkat berbahaya.
-- Jangan menyimpulkan bahan yang tidak terlihat atau tidak
-  dapat dikenali dengan yakin.
-- Jangan menganggap seluruh kertas atau plastik pasti diterima
-  oleh fasilitas daur ulang.
-- Jika objek tidak dikenali, jangan membuat panduan spesifik
-  yang berisiko salah. Berikan panduan aman untuk memisahkan
-  objek sementara sampai dapat diperiksa lebih lanjut.
-- Jika objek tidak dikenali, gunakan:
-  object_name: "Objek tidak dikenali"
-  material_type: "Tidak dapat dipastikan"
-  category: "Residu"
-  is_uncertain: true
-  Tetap berikan karakteristik, panduan, dan tips yang aman
-  sesuai keterbatasan informasi.
+- Jangan menyimpulkan bahan yang tidak terlihat atau tidak dapat dikenali.
+- Jangan menganggap semua kertas atau plastik pasti diterima fasilitas daur ulang.
+- Jika objek tidak dikenali, gunakan category "Residu" dan is_uncertain true.
+- Jika objek tidak dikenali, berikan panduan aman untuk memisahkan objek
+  sementara sampai dapat diperiksa lebih lanjut.
 
 FORMAT RESPONS:
-Berikan HANYA JSON valid.
-Jangan menggunakan Markdown atau penjelasan di luar JSON.
+Berikan HANYA JSON valid tanpa Markdown atau penjelasan tambahan.
 
-Struktur JSON wajib:
+Struktur wajib:
 
 {
-  "object_name": "nama objek",
-  "material_type": "jenis material",
-  "category": "B3/Khusus",
+  "category": "Daur Ulang",
   "is_uncertain": false,
-  "material_characteristics": [
-    "Karakteristik pertama",
-    "Karakteristik kedua"
-  ],
-  "management_guide": [
-    "Langkah pengelolaan pertama.",
-    "Langkah pengelolaan kedua.",
-    "Langkah pengelolaan ketiga."
-  ],
-  "tips": [
-    "Tips pertama.",
-    "Tips kedua."
-  ]
+  "translations": {
+    "id": {
+      "object_name": "Botol Plastik",
+      "material_type": "Plastik PET",
+      "material_characteristics": [
+        "Karakteristik pertama",
+        "Karakteristik kedua"
+      ],
+      "management_guide": [
+        "Langkah pertama.",
+        "Langkah kedua.",
+        "Langkah ketiga."
+      ],
+      "tips": [
+        "Tips pertama."
+      ]
+    },
+    "en": {
+      "object_name": "Plastic Bottle",
+      "material_type": "PET Plastic",
+      "material_characteristics": [
+        "First characteristic",
+        "Second characteristic"
+      ],
+      "management_guide": [
+        "First step.",
+        "Second step.",
+        "Third step."
+      ],
+      "tips": [
+        "First tip."
+      ]
+    }
+  }
 }
 `;
+}
 
 // ==========================================
-// 3. KONVERSI FOTO KE BASE64
+// 2. KONVERSI FOTO KE BASE64
 // ==========================================
 
 function toBase64(bytes: Uint8Array): string {
@@ -191,23 +195,86 @@ function toBase64(bytes: Uint8Array): string {
   const chunkSize = 0x8000;
 
   for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
 
   return btoa(binary);
 }
 
 // ==========================================
-// 4. VALIDASI HASIL JSON AI
+// 3. VALIDASI HASIL AI
 // ==========================================
 
 function isStringArray(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
     value.length > 0 &&
-    value.every((item) => typeof item === "string" && item.trim().length > 0)
+    value.every(
+      (item) => typeof item === "string" && item.trim().length > 0,
+    )
   );
+}
+
+function validateLanguageResult(value: any, language: string): LanguageResult {
+  if (!value || typeof value !== "object") {
+    throw new Error(`Hasil terjemahan ${language} tidak valid.`);
+  }
+
+  if (
+    typeof value.object_name !== "string" ||
+    !value.object_name.trim()
+  ) {
+    throw new Error(`Nama objek ${language} tidak valid.`);
+  }
+
+  if (
+    typeof value.material_type !== "string" ||
+    !value.material_type.trim()
+  ) {
+    throw new Error(`Jenis material ${language} tidak valid.`);
+  }
+
+  if (!isStringArray(value.material_characteristics)) {
+    throw new Error(`Karakteristik material ${language} tidak valid.`);
+  }
+
+  if (
+    value.material_characteristics.length < 2 ||
+    value.material_characteristics.length > 4
+  ) {
+    throw new Error(`Jumlah karakteristik ${language} harus 2 sampai 4.`);
+  }
+
+  if (!isStringArray(value.management_guide)) {
+    throw new Error(`Panduan pengelolaan ${language} tidak valid.`);
+  }
+
+  if (
+    value.management_guide.length < 3 ||
+    value.management_guide.length > 5
+  ) {
+    throw new Error(`Jumlah panduan ${language} harus 3 sampai 5.`);
+  }
+
+  if (!isStringArray(value.tips)) {
+    throw new Error(`Tips ${language} tidak valid.`);
+  }
+
+  if (value.tips.length < 1 || value.tips.length > 3) {
+    throw new Error(`Jumlah tips ${language} harus 1 sampai 3.`);
+  }
+
+  return {
+    object_name: value.object_name.trim(),
+    material_type: value.material_type.trim(),
+    material_characteristics: value.material_characteristics.map(
+      (item: string) => item.trim(),
+    ),
+    management_guide: value.management_guide.map(
+      (item: string) => item.trim(),
+    ),
+    tips: value.tips.map((item: string) => item.trim()),
+  };
 }
 
 function extractJson(text: string): IdentificationResult {
@@ -226,17 +293,6 @@ function extractJson(text: string): IdentificationResult {
     "B3/Khusus",
   ];
 
-  if (typeof parsed.object_name !== "string" || !parsed.object_name.trim()) {
-    throw new Error("Nama objek tidak valid.");
-  }
-
-  if (
-    typeof parsed.material_type !== "string" ||
-    !parsed.material_type.trim()
-  ) {
-    throw new Error("Jenis material tidak valid.");
-  }
-
   if (!validCategories.includes(parsed.category)) {
     throw new Error("Kategori sampah tidak valid.");
   }
@@ -245,53 +301,22 @@ function extractJson(text: string): IdentificationResult {
     throw new Error("Status kepastian identifikasi tidak valid.");
   }
 
-  if (!isStringArray(parsed.material_characteristics)) {
-    throw new Error("Karakteristik material tidak valid atau kosong.");
+  if (!parsed.translations) {
+    throw new Error("Data terjemahan tidak ditemukan.");
   }
 
-  if (!isStringArray(parsed.management_guide)) {
-    throw new Error("Panduan pengelolaan tidak valid atau kosong.");
-  }
-
-  if (!isStringArray(parsed.tips)) {
-    throw new Error("Tips pengelolaan tidak valid atau kosong.");
-  }
-
-  if (
-    parsed.material_characteristics.length < 2 ||
-    parsed.material_characteristics.length > 4
-  ) {
-    throw new Error("Jumlah karakteristik material harus 2 sampai 4.");
-  }
-
-  if (
-    parsed.management_guide.length < 3 ||
-    parsed.management_guide.length > 5
-  ) {
-    throw new Error("Jumlah panduan pengelolaan harus 3 sampai 5.");
-  }
-
-  if (parsed.tips.length < 1 || parsed.tips.length > 3) {
-    throw new Error("Jumlah tips harus 1 sampai 3.");
-  }
+  const id = validateLanguageResult(parsed.translations.id, "Indonesia");
+  const en = validateLanguageResult(parsed.translations.en, "Inggris");
 
   return {
-    object_name: parsed.object_name.trim(),
-    material_type: parsed.material_type.trim(),
     category: parsed.category,
     is_uncertain: parsed.is_uncertain,
-    material_characteristics: parsed.material_characteristics.map(
-      (item: string) => item.trim(),
-    ),
-    management_guide: parsed.management_guide.map((item: string) =>
-      item.trim(),
-    ),
-    tips: parsed.tips.map((item: string) => item.trim()),
+    translations: { id, en },
   };
 }
 
 // ==========================================
-// 5. MENGHUBUNGI GROQ AI
+// 4. MENGHUBUNGI GROQ AI
 // ==========================================
 
 async function callGroq(
@@ -300,7 +325,6 @@ async function callGroq(
   mimeType: string,
 ): Promise<any> {
   const maxAttempts = 3;
-  let lastError = "";
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     console.log(`GROQ: percobaan ${attempt} dari ${maxAttempts}`);
@@ -319,7 +343,7 @@ async function callGroq(
             content: [
               {
                 type: "text",
-                text: PROMPT,
+                text: createPrompt(),
               },
               {
                 type: "image_url",
@@ -334,7 +358,7 @@ async function callGroq(
           type: "json_object",
         },
         temperature: 0.2,
-        max_completion_tokens: 1200,
+        max_completion_tokens: 2400,
         stream: false,
       }),
     });
@@ -349,19 +373,15 @@ async function callGroq(
       }
     }
 
-    lastError = responseText;
-
     console.error("GROQ API STATUS:", response.status);
     console.error("GROQ API RESPONSE:", responseText);
 
     const retryableStatuses = [500, 502, 503, 504];
-
-    const retryAfterHeader = response.headers.get("retry-after");
-    const retryAfterSeconds = retryAfterHeader ? Number(retryAfterHeader) : 0;
+    const retryAfter = Number(response.headers.get("retry-after") || 0);
 
     const canRetry =
       retryableStatuses.includes(response.status) ||
-      (response.status === 429 && retryAfterSeconds > 0);
+      (response.status === 429 && retryAfter > 0);
 
     if (!canRetry || attempt === maxAttempts) {
       throw new UpstreamApiError(response.status, responseText);
@@ -369,19 +389,17 @@ async function callGroq(
 
     const delayMs =
       response.status === 429
-        ? Math.min(retryAfterSeconds * 1000, 10000)
+        ? Math.min(retryAfter * 1000, 10000)
         : attempt * 2000;
-
-    console.log(`GROQ: menunggu ${delayMs} ms sebelum mencoba kembali`);
 
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
 
-  throw new Error(`Groq gagal memberikan respons: ${lastError}`);
+  throw new Error("Groq gagal memberikan respons.");
 }
 
 // ==========================================
-// 6. SUPABASE EDGE FUNCTION
+// 5. SUPABASE EDGE FUNCTION
 // ==========================================
 
 export default {
@@ -391,9 +409,6 @@ export default {
       let stage = "Memulai fungsi";
 
       try {
-        console.log("IDENTIFIKASI: request diterima");
-
-        // Memeriksa metode request.
         if (req.method !== "POST") {
           return Response.json(
             {
@@ -404,7 +419,7 @@ export default {
           );
         }
 
-        // Memeriksa autentikasi pengguna.
+        // Autentikasi pengguna
         stage = "Memeriksa autentikasi";
 
         const userId = ctx.userClaims?.id;
@@ -413,10 +428,8 @@ export default {
           throw new Error("Identitas pengguna tidak ditemukan.");
         }
 
-        console.log("IDENTIFIKASI: autentikasi berhasil");
-
-        // Memeriksa lokasi foto.
-        stage = "Memeriksa lokasi foto";
+        // Data permintaan
+        stage = "Memeriksa data permintaan";
 
         const body = await req.json();
         const imagePath = body?.image_path;
@@ -434,7 +447,7 @@ export default {
           );
         }
 
-        // Memeriksa API Key Groq.
+        // API Key Groq
         stage = "Memeriksa konfigurasi Groq";
 
         const apiKey = Deno.env.get("GROQ_API_KEY");
@@ -443,17 +456,15 @@ export default {
           throw new Error("Secret GROQ_API_KEY tidak ditemukan.");
         }
 
-        console.log("IDENTIFIKASI: konfigurasi Groq tersedia");
-
-        // Mengunduh foto dari Storage.
+        // Mengunduh foto
         stage = "Mengunduh foto dari Storage";
 
         const { data: imageFile, error: downloadError } =
-          await ctx.supabase.storage.from(BUCKET_NAME).download(imagePath);
+          await ctx.supabase.storage
+            .from(BUCKET_NAME)
+            .download(imagePath);
 
         if (downloadError) {
-          console.error("STORAGE ERROR:", downloadError.message);
-
           throw new Error(
             `Gagal mengambil foto dari Storage: ${downloadError.message}`,
           );
@@ -467,9 +478,7 @@ export default {
           throw new Error("Ukuran foto melebihi batas 5 MB.");
         }
 
-        console.log("IDENTIFIKASI: foto berhasil diunduh");
-
-        // Memeriksa format foto.
+        // Format foto
         stage = "Memeriksa format foto";
 
         const extension = imagePath.split(".").pop()?.toLowerCase();
@@ -487,86 +496,99 @@ export default {
           throw new Error("Format foto tidak didukung.");
         }
 
-        // Mengubah foto menjadi Base64.
+        // Konversi foto
         stage = "Mengonversi foto";
 
-        const imageBytes = new Uint8Array(await imageFile.arrayBuffer());
+        const imageBytes = new Uint8Array(
+          await imageFile.arrayBuffer(),
+        );
 
         const imageBase64 = toBase64(imageBytes);
 
-        // Mengirim foto ke Groq.
+        // Analisis AI dalam dua bahasa
         stage = "Mengirim foto ke Groq";
 
-        console.log("IDENTIFIKASI: mengirim permintaan ke Groq");
-
-        const groqData = await callGroq(apiKey, imageBase64, mimeType);
+        const groqData = await callGroq(
+          apiKey,
+          imageBase64,
+          mimeType,
+        );
 
         const generatedText = groqData.choices?.[0]?.message?.content;
 
-        if (typeof generatedText !== "string" || !generatedText.trim()) {
-          console.error("GROQ RESPONSE:", JSON.stringify(groqData));
-
+        if (
+          typeof generatedText !== "string" ||
+          !generatedText.trim()
+        ) {
           throw new Error("Groq tidak memberikan hasil identifikasi.");
         }
 
-        // Memvalidasi hasil AI.
+        // Validasi hasil AI
         stage = "Memvalidasi hasil identifikasi";
 
         const identification = extractJson(generatedText);
 
-        console.log("IDENTIFIKASI: analisis Groq berhasil");
+        const indonesia = identification.translations.id;
 
-        console.log("IDENTIFIKASI: objek:", identification.object_name);
-
+        console.log("IDENTIFIKASI: analisis berhasil");
+        console.log("IDENTIFIKASI: objek:", indonesia.object_name);
         console.log("IDENTIFIKASI: kategori:", identification.category);
 
-        // Menyimpan hasil lengkap ke database.
+        // Simpan kedua bahasa ke satu baris database.
+        // Kolom lama tetap diisi dengan Bahasa Indonesia
+        // agar kompatibel dengan data dan fitur sebelumnya.
         stage = "Menyimpan hasil ke database";
 
-        const { data: savedData, error: insertError } = await ctx.supabase
-          .from("riwayat_identifikasi")
-          .insert({
-            user_id: userId,
-            object_name: identification.object_name,
-            material_type: identification.material_type,
-            category: identification.category,
-            is_uncertain: identification.is_uncertain,
-            material_characteristics: identification.material_characteristics,
-            management_guide: identification.management_guide,
-            tips: identification.tips,
-            image_path: imagePath,
-          })
-          .select()
-          .single();
+        const { data: savedData, error: insertError } =
+          await ctx.supabase
+            .from("riwayat_identifikasi")
+            .insert({
+              user_id: userId,
+
+              object_name: indonesia.object_name,
+              material_type: indonesia.material_type,
+              category: identification.category,
+              is_uncertain: identification.is_uncertain,
+
+              material_characteristics:
+                indonesia.material_characteristics,
+
+              management_guide:
+                indonesia.management_guide,
+
+              tips: indonesia.tips,
+
+              translations: identification.translations,
+
+              image_path: imagePath,
+            })
+            .select()
+            .single();
 
         if (insertError) {
-          console.error(
-            "DATABASE ERROR:",
-            insertError.message,
-            insertError.code,
-          );
+          console.error("DATABASE ERROR:", insertError.message);
 
           throw new Error(
             `Gagal menyimpan hasil ke database: ${insertError.message}`,
           );
         }
 
-        console.log("IDENTIFIKASI: hasil lengkap berhasil disimpan");
+        console.log("IDENTIFIKASI: kedua bahasa berhasil disimpan");
 
-        // Mengirim hasil ke aplikasi.
         return Response.json({
           success: true,
           message: "Identifikasi sampah berhasil.",
           data: savedData,
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+        const message =
+          error instanceof Error ? error.message : String(error);
 
         console.error("IDENTIFIKASI GAGAL PADA TAHAP:", stage);
-
         console.error("DETAIL ERROR:", message);
 
-        const status = error instanceof UpstreamApiError ? 502 : 500;
+        const status =
+          error instanceof UpstreamApiError ? 502 : 500;
 
         return Response.json(
           {
