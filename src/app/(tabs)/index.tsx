@@ -1,5 +1,6 @@
 
 import { Feather } from '@expo/vector-icons';
+import { Platform } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
@@ -85,18 +86,21 @@ export default function HomeScreen() {
         try {
           setLoading(true);
 
-          let { data: sessionData } = await supabase.auth.getSession();
-          let user = sessionData.session?.user ?? null;
+          // Menggunakan sesi login yang sudah tersedia.
+          // Tidak membuat akun anonim baru secara otomatis.
+          const {
+            data: sessionData,
+            error: sessionError,
+          } = await supabase.auth.getSession();
 
-          if (!user) {
-            const { data, error } =
-              await supabase.auth.signInAnonymously();
+          if (sessionError) throw sessionError;
 
-            if (error) throw error;
-            user = data.user;
+          const user = sessionData.session?.user ?? null;
+
+          if (!user || user.is_anonymous) {
+            if (isActive) router.replace('/login');
+            return;
           }
-
-          if (!user) return;
 
           const [totalResult, favoriteResult, recentResult] =
             await Promise.all([
@@ -194,11 +198,7 @@ export default function HomeScreen() {
     return `${dayLabel}, ${timeLabel}`;
   };
 
-  const styles = createStyles(
-    c,
-    horizontalPadding,
-    isDesktop,
-  );
+  const styles = createStyles(c, horizontalPadding, isDesktop);
 
   return (
     <View style={[styles.container, { backgroundColor: c.background }]}>
@@ -280,8 +280,10 @@ export default function HomeScreen() {
 
                 <View style={styles.activityCard}>
                   <View style={styles.activityItem}>
-                    <Pressable style={styles.activityItem}
-                    onPress={() => router.push('/riwayat')}>
+                    <Pressable
+                      style={styles.activityItem}
+                      onPress={() => router.push('/riwayat')}
+                    >
                       <View style={styles.activityInformation}>
                         <Text style={styles.activityNumber}>
                           {loading ? '—' : totalIdentified}
@@ -463,7 +465,6 @@ function createStyles(
       gap: isDesktop ? 27 : 24,
     },
 
-    // WELCOME
     welcome: {
       paddingTop: 25,
       gap: 8,
@@ -477,7 +478,7 @@ function createStyles(
     },
 
     welcomeTitle: {
-      fontSize: isDesktop ? 28 : 28,
+      fontSize: 28,
       fontWeight: '800',
       color: colors.text,
       lineHeight: isDesktop ? 36 : 34,
@@ -490,7 +491,6 @@ function createStyles(
       lineHeight: 21,
     },
 
-    // TWO-COLUMN LAYOUT
     mainLayout: {
       width: '100%',
       flexDirection: isDesktop ? 'row' : 'column',
@@ -509,7 +509,6 @@ function createStyles(
       gap: 25,
     },
 
-    // IDENTIFICATION
     identifyCard: {
       width: '100%',
       padding: 15,
@@ -615,7 +614,6 @@ function createStyles(
       opacity: 0.85,
     },
 
-    // ACTIVITY
     activitySection: {
       gap: 12,
     },
@@ -671,7 +669,6 @@ function createStyles(
       marginHorizontal: 17,
     },
 
-    // RECENT IDENTIFICATION
     recentSection: {
       gap: 12,
     },

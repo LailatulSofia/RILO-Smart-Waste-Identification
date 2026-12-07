@@ -221,36 +221,35 @@ export default function RiwayatScreen() {
     return `${dayLabel}, ${timeLabel}`;
   };
 
+  // MEMUAT RIWAYAT BERDASARKAN SESI PENGGUNA YANG SEDANG AKTIF
   const fetchHistory = useCallback(async () => {
     try {
-      setError("");
+      setError('');
 
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.getSession();
+      const {
+        data: sessionData,
+        error: sessionError,
+      } = await supabase.auth.getSession();
 
       if (sessionError) throw sessionError;
 
-      let user = sessionData.session?.user ?? null;
+      const user = sessionData.session?.user ?? null;
 
+      // Jangan membuat akun anonim baru.
+      // Jika sesi tidak ditemukan, arahkan ke halaman awal aplikasi.
       if (!user) {
-        const { data, error: authError } =
-          await supabase.auth.signInAnonymously();
-
-        if (authError) throw authError;
-        user = data.user;
-      }
-
-      if (!user) {
-        throw new Error("User session not found");
+        setRecords([]);
+        router.replace('/login');
+        return;
       }
 
       const { data, error: queryError } = await supabase
-        .from("riwayat_identifikasi")
+        .from('riwayat_identifikasi')
         .select(
-          "id, user_id, object_name, material_type, category, is_uncertain, image_path, created_at, is_favorite, translations"
+          'id, user_id, object_name, material_type, category, is_uncertain, image_path, created_at, is_favorite, translations'
         )
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false });
+        .eq('user_id', user.id)
+        .order('created_at', { ascending: false });
 
       if (queryError) throw queryError;
 
@@ -262,7 +261,7 @@ export default function RiwayatScreen() {
 
           if (record.image_path) {
             const { data: imageData } = await supabase.storage
-              .from("foto-sampah")
+              .from('foto-sampah')
               .createSignedUrl(record.image_path, 3600);
 
             imageUrl = imageData?.signedUrl ?? null;
@@ -272,29 +271,25 @@ export default function RiwayatScreen() {
             record.translations as HistoryTranslations | null;
 
           const localized =
-            language === "en"
+            language === 'en'
               ? translationsData?.en
               : translationsData?.id;
 
           const fallback = translationsData?.id;
-
           const selected = localized || fallback;
 
           return {
             id: record.id,
             user_id: record.user_id,
-
             object_name:
               selected?.object_name ||
               record.object_name ||
-              (isEnglish ? "Unknown object" : "Objek tidak dikenal"),
-
+              (isEnglish ? 'Unknown object' : 'Objek tidak dikenal'),
             material_type:
               selected?.material_type ||
               record.material_type ||
-              "",
-
-            category: record.category || "",
+              '',
+            category: record.category || '',
             is_uncertain: record.is_uncertain ?? false,
             image_path: record.image_path,
             created_at: record.created_at,
@@ -307,7 +302,7 @@ export default function RiwayatScreen() {
 
       setRecords(recordsWithImages);
     } catch (err) {
-      console.error("Gagal memuat riwayat:", err);
+      console.error('Gagal memuat riwayat:', err);
       setError(text.loadError);
     }
   }, [isEnglish, language, text.loadError]);
@@ -319,7 +314,10 @@ export default function RiwayatScreen() {
       const load = async () => {
         setLoading(true);
         await fetchHistory();
-        if (active) setLoading(false);
+
+        if (active) {
+          setLoading(false);
+        }
       };
 
       load();
@@ -1023,7 +1021,6 @@ function createStyles(
       gap: isDesktop ? 27 : 24,
     },
 
-    // PAGE HEADING — mengikuti Home
     welcome: {
       paddingTop: 25,
       gap: 8,
@@ -1050,7 +1047,6 @@ function createStyles(
       lineHeight: 21,
     },
 
-    // SECTION
     statisticsSection: {
       gap: 12,
     },
@@ -1062,7 +1058,6 @@ function createStyles(
       letterSpacing: -0.3,
     },
 
-    // ACTIVITY CARD — mengikuti Home
     statisticsCard: {
       width: '100%',
       minHeight: 92,
@@ -1107,7 +1102,6 @@ function createStyles(
       marginHorizontal: 17,
     },
 
-    // SEARCH
     searchContainer: {
       minHeight: 48,
       width: '100%',
@@ -1129,7 +1123,6 @@ function createStyles(
       color: colors.text,
     },
 
-    // FILTER
     filterSection: {
       width: '100%',
       marginTop: -9,
@@ -1170,7 +1163,6 @@ function createStyles(
       color: '#FFFFFF',
     },
 
-    // LIST HEADING
     listHeading: {
       width: '100%',
       flexDirection: 'row',
@@ -1200,7 +1192,6 @@ function createStyles(
       borderColor: colors.border,
     },
 
-    // HISTORY CARD
     historyList: {
       width: '100%',
       gap: 12,
@@ -1284,7 +1275,6 @@ function createStyles(
       fontWeight: '700',
     },
 
-    // CARD ACTIONS
     cardActions: {
       width: '100%',
       flexDirection: 'row',
@@ -1324,7 +1314,6 @@ function createStyles(
       color: isDark ? '#E69A8E' : '#B65D48',
     },
 
-    // EMPTY / LOADING / ERROR
     stateCard: {
       width: '100%',
       minHeight: 230,
@@ -1394,7 +1383,6 @@ function createStyles(
       color: colors.accent,
     },
 
-    // MODAL
     modalOverlay: {
       flex: 1,
       alignItems: 'center',

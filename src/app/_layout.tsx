@@ -5,7 +5,10 @@ import { StatusBar } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import { AppSettingsProvider, useAppSettings } from '@/contexts/app-settings-context';
+import {
+  AppSettingsProvider,
+  useAppSettings,
+} from '@/contexts/app-settings-context';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -49,8 +52,13 @@ function RootNavigator() {
       <AnimatedSplashOverlay />
 
       <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="login" />
+        <Stack.Screen name="register" />
         <Stack.Screen name="(tabs)" />
+
         <Stack.Screen name="detail/[id]" />
+        <Stack.Screen name="hasil-identifikasi" />
+        <Stack.Screen name="kategori/[id]" />
         <Stack.Screen name="bantuan" />
         <Stack.Screen name="tentang-rilo" />
         <Stack.Screen name="profil" />
