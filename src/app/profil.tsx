@@ -1,7 +1,4 @@
 
-import { Feather } from '@expo/vector-icons';
-import { router, useFocusEffect } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useState } from 'react';
 import {
   View,
@@ -9,57 +6,139 @@ import {
   ScrollView,
   Pressable,
   StyleSheet,
-  SafeAreaView,
+  ActivityIndicator,
   Alert,
 } from 'react-native';
+import { Feather } from '@expo/vector-icons';
+import { router, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-type ProfileData = {
-  name: string;
-  email: string;
-  phone: string;
-  joinedAt: string;
-};
+import { useAppSettings } from '@/contexts/app-settings-context';
+import { lightColors, darkColors } from '@/constants/theme';
+import { supabase } from '@/lib/supabase';
 
 const PROFILE_KEY = '@rilo_profile';
 
-const defaultProfile: ProfileData = {
-  name: 'Sofia123',
-  email: '',
-  phone: '',
-  joinedAt: 'November 2026',
+type ProfileData = {
+  username: string;
+  email: string;
+  phone: string;
+  created_at: string;
 };
 
 export default function ProfilScreen() {
-  const [profile, setProfile] = useState<ProfileData>(defaultProfile);
+  const { themeMode, language, t } = useAppSettings();
+  const insets = useSafeAreaInsets();
+
+  const c = themeMode === 'dark' ? darkColors : lightColors;
+  const secondaryTextColor =
+    themeMode === 'dark' ? '#B7C8BE' : '#708077';
+
+  const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const loadProfile = useCallback(async () => {
     try {
-      const savedProfile = await AsyncStorage.getItem(PROFILE_KEY);
+      setLoading(true);
 
-      if (savedProfile) {
-        const parsedProfile = JSON.parse(savedProfile);
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
 
-        setProfile({
-          ...defaultProfile,
-          ...parsedProfile,
-          name:
-            parsedProfile.name === 'Pengguna RILO'
-              ? 'sofia123'
-              : parsedProfile.name || 'sofia123',
-        });
-      } else {
-        setProfile(defaultProfile);
+      if (authError || !authData.user) {
+        Alert.alert(t('errorTitle'), t('loginRequired'));
+        setProfile(null);
+        return;
       }
-    } catch {
-      Alert.alert('Terjadi Kesalahan', 'Data profil gagal dimuat.');
+
+      const user = authData.user;
+
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('username, phone, created_at')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      const { data: oldProfile } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      const stored = await AsyncStorage.getItem(PROFILE_KEY);
+      const legacy = stored ? JSON.parse(stored) : null;
+
+      let username =
+        data?.username ||
+        user.user_metadata?.username ||
+        'Pengguna RILO';
+
+      let phone = data?.phone || '';
+
+      if (
+        legacy &&
+        (!data || username === 'Pengguna RILO') &&
+        legacy.name &&
+        legacy.name !== 'Pengguna RILO'
+      ) {
+        username = legacy.name;
+        phone = legacy.phone || phone;
+
+        const { error: migrationError } = await supabase
+          .from('profiles')
+          .upsert({
+            id: user.id,
+            username,
+            phone,
+          });
+
+        if (migrationError) throw migrationError;
+
+        await AsyncStorage.removeItem(PROFILE_KEY);
+      } else if (!oldProfile) {
+        const { error: insertError } = await supabase
+          .from('profiles')
+          .insert({
+            id: user.id,
+            username,
+            phone,
+          });
+
+        if (insertError) throw insertError;
+      }
+
+      setProfile({
+        username,
+        email: user.email || '',
+        phone,
+        created_at:
+          data?.created_at || user.created_at || new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('Gagal memuat profil:', error);
+      Alert.alert(t('errorTitle'), t('profileLoadError'));
+    } finally {
+      setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useFocusEffect(
     useCallback(() => {
       loadProfile();
     }, [loadProfile])
   );
+
+  const formatDate = (date: string) => {
+    const locale = language === 'en' ? 'en-US' : 'id-ID';
+
+    return new Date(date).toLocaleDateString(locale, {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+  };
 
   const InfoItem = ({
     icon,
@@ -71,310 +150,244 @@ export default function ProfilScreen() {
     value: string;
   }) => (
     <View style={styles.infoItem}>
-      <View style={styles.infoIcon}>
-        <Feather name={icon} size={19} color="#236B4A" />
+      <View style={[styles.infoIcon, { backgroundColor: c.accentSoft }]}>
+        <Feather name={icon} size={18} color={c.accent} />
       </View>
 
-      <View style={styles.infoText}>
-        <Text style={styles.infoLabel}>{label}</Text>
-        <Text style={styles.infoValue}>
-          {value || 'Belum ditambahkan'}
+      <View style={styles.infoContent}>
+        <Text style={[styles.infoLabel, { color: secondaryTextColor }]}>
+          {label}
+        </Text>
+        <Text style={[styles.infoValue, { color: c.text }]}>
+          {value || t('notAdded')}
         </Text>
       </View>
     </View>
   );
 
   return (
-    <SafeAreaView style={styles.container}>
+    <View style={[styles.container, { backgroundColor: c.background }]}>
+      {/* Header mengikuti Bantuan & FAQ */}
+      <View
+        style={[
+          styles.headerSafeArea,
+          {
+            paddingTop: insets.top,
+            backgroundColor: c.surface,
+            borderBottomColor: c.border,
+          },
+        ]}
+      >
+        <View style={styles.header}>
+          <Pressable
+            onPress={() => router.back()}
+            style={styles.backButton}
+            hitSlop={10}
+          >
+            <Feather name="arrow-left" size={21} color={c.text} />
+          </Pressable>
+
+          <Text style={[styles.headerTitle, { color: c.text }]}>
+            {t('profileTitle')}
+          </Text>
+        </View>
+      </View>
+
       <ScrollView
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={styles.content}
       >
-        {/* Header Halaman */}
-        <View style={styles.pageHeader}>
-          <Pressable
-            style={styles.backButton}
-            onPress={() => router.back()}
-          >
-            <Feather name="arrow-left" size={21} color="#174F3B" />
-          </Pressable>
-
-          <View style={styles.headerText}>
-            <Text style={styles.pageTitle}>Profil Saya</Text>
-            <Text style={styles.pageSubtitle}>
-              Informasi akun pengguna RILO
-            </Text>
-          </View>
-        </View>
-
-        {/* Kartu Profil */}
-        <View style={styles.profileCard}>
-          <View style={styles.avatar}>
-            <Feather name="user" size={38} color="#236B4A" />
+        <View style={styles.intro}>
+          <View style={[styles.avatar, { backgroundColor: c.accentSoft }]}>
+            <Feather name="user" size={36} color={c.accent} />
           </View>
 
-          <Text style={styles.profileName}>{profile.name}</Text>
-          <Text style={styles.profileEmail}>
-            {profile.email || 'Email belum ditambahkan'}
+          <Text style={[styles.profileName, { color: c.text }]}>
+            {profile?.username || 'RILO'}
           </Text>
 
-          <View style={styles.memberBadge}>
-            <Feather name="feather" size={13} color="#236B4A" />
-            <Text style={styles.memberText}>Pengguna RILO</Text>
-          </View>
-
-          <View style={styles.joinedContainer}>
-            <Feather name="calendar" size={14} color="#708077" />
-            <Text style={styles.joinedText}>
-              Bergabung sejak {profile.joinedAt}
-            </Text>
-          </View>
-
-          <Pressable
-            style={styles.editButton}
-            onPress={() => router.push('/edit-profil')}
-          >
-            <Feather name="edit-2" size={16} color="#FFFFFF" />
-            <Text style={styles.editButtonText}>Edit Profil</Text>
-          </Pressable>
-        </View>
-
-        {/* Informasi Akun */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Informasi Akun</Text>
-          <Text style={styles.sectionDescription}>
-            Detail informasi yang terhubung dengan profil kamu.
+          <Text style={[styles.profileEmail, { color: secondaryTextColor }]}>
+            {profile?.email || ''}
           </Text>
-
-          <View style={styles.infoCard}>
-            <InfoItem
-              icon="user"
-              label="Nama Pengguna"
-              value={profile.name}
-            />
-
-            <View style={styles.separator} />
-
-            <InfoItem
-              icon="mail"
-              label="Alamat Email"
-              value={profile.email}
-            />
-
-            <View style={styles.separator} />
-
-            <InfoItem
-              icon="phone"
-              label="Nomor Telepon"
-              value={profile.phone}
-            />
-          </View>
         </View>
 
-        {/* Informasi Aplikasi */}
-        <Text style={styles.footer}>
+        <Text style={[styles.sectionTitle, { color: c.text }]}>
+          {t('profileInformation')}
+        </Text>
+
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: c.surface, borderColor: c.border },
+          ]}
+        >
+          {loading ? (
+            <ActivityIndicator color={c.accent} style={styles.loader} />
+          ) : (
+            <>
+              <InfoItem
+                icon="user"
+                label={t('username')}
+                value={profile?.username || ''}
+              />
+
+              <View style={[styles.separator, { backgroundColor: c.border }]} />
+
+              <InfoItem
+                icon="mail"
+                label={t('emailAddress')}
+                value={profile?.email || ''}
+              />
+
+              <View style={[styles.separator, { backgroundColor: c.border }]} />
+
+              <InfoItem
+                icon="phone"
+                label={t('phoneNumber')}
+                value={profile?.phone || ''}
+              />
+
+              <View style={[styles.separator, { backgroundColor: c.border }]} />
+
+              <InfoItem
+                icon="calendar"
+                label={t('memberSince')}
+                value={
+                  profile?.created_at
+                    ? formatDate(profile.created_at)
+                    : ''
+                }
+              />
+            </>
+          )}
+        </View>
+
+        <Pressable
+          style={[styles.editButton, { backgroundColor: c.accent }]}
+          onPress={() => router.push('/edit-profil')}
+        >
+          <Feather name="edit-2" size={17} color="#FFFFFF" />
+          <Text style={styles.editButtonText}>{t('editProfile')}</Text>
+        </Pressable>
+
+        <Text style={[styles.footer, { color: secondaryTextColor }]}>
           RILO • Smart Waste Identification
         </Text>
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F5F8F5',
   },
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 35,
+  headerSafeArea: {
+    borderBottomWidth: 1,
   },
-  pageHeader: {
+  header: {
+    height: 58,
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 24,
+    paddingHorizontal: 20,
+    gap: 14,
   },
   backButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 13,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
+    width: 35,
+    height: 35,
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#E2EAE4',
   },
-  headerText: {
-    marginLeft: 13,
-  },
-  pageTitle: {
-    fontSize: 21,
+  headerTitle: {
+    fontSize: 16,
     fontWeight: '700',
-    color: '#174F3B',
   },
-  pageSubtitle: {
-    fontSize: 12,
-    color: '#708077',
-    marginTop: 3,
+  content: {
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    paddingBottom: 35,
+    gap: 16,
+    width: '100%',
+    maxWidth: 950,
+    alignSelf: 'center',
   },
-  profileCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 20,
-    padding: 23,
+  intro: {
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2EAE4',
-    marginBottom: 27,
+    paddingVertical: 12,
+    gap: 7,
   },
   avatar: {
     width: 82,
     height: 82,
     borderRadius: 41,
-    backgroundColor: '#E9F3EC',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 14,
+    marginBottom: 7,
   },
   profileName: {
-    fontSize: 19,
-    fontWeight: '700',
-    color: '#174F3B',
-    textAlign: 'center',
+    fontSize: 21,
+    fontWeight: '800',
   },
   profileEmail: {
     fontSize: 13,
-    color: '#708077',
-    marginTop: 5,
-  },
-  memberBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#E9F3EC',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    marginTop: 13,
-    gap: 6,
-  },
-  memberText: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#236B4A',
-  },
-  joinedContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 15,
-    gap: 6,
-  },
-  joinedText: {
-    fontSize: 12,
-    color: '#708077',
-  },
-  editButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#236B4A',
-    paddingVertical: 12,
-    paddingHorizontal: 25,
-    borderRadius: 12,
-    marginTop: 20,
-    gap: 9,
-    width: '100%',
-  },
-  editButtonText: {
-    color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  section: {
-    marginBottom: 22,
   },
   sectionTitle: {
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: '700',
-    color: '#174F3B',
-  },
-  sectionDescription: {
-    fontSize: 12,
-    color: '#708077',
     marginTop: 5,
-    marginBottom: 13,
   },
-  infoCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 17,
+  card: {
+    borderRadius: 16,
     paddingHorizontal: 16,
-    borderWidth: 1,
-    borderColor: '#E2EAE4',
+    borderWidth: 1.5,
   },
   infoItem: {
+    minHeight: 76,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 16,
+    gap: 13,
+    paddingVertical: 12,
   },
   infoIcon: {
     width: 40,
     height: 40,
     borderRadius: 12,
-    backgroundColor: '#E9F3EC',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  infoText: {
+  infoContent: {
     flex: 1,
-    marginLeft: 13,
+    gap: 5,
   },
   infoLabel: {
-    fontSize: 11,
-    color: '#708077',
-    marginBottom: 5,
+    fontSize: 12,
   },
   infoValue: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
-    color: '#263B30',
   },
   separator: {
     height: 1,
-    backgroundColor: '#EDF1ED',
   },
-  aboutCard: {
+  loader: {
+    paddingVertical: 35,
+  },
+  editButton: {
+    minHeight: 50,
+    borderRadius: 13,
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    backgroundColor: '#E9F3EC',
-    padding: 16,
-    borderRadius: 16,
-    marginBottom: 24,
-  },
-  aboutIcon: {
-    width: 39,
-    height: 39,
-    borderRadius: 12,
-    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 9,
+    marginTop: 3,
   },
-  aboutText: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  aboutTitle: {
-    fontSize: 13,
+  editButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
     fontWeight: '700',
-    color: '#174F3B',
-    marginBottom: 5,
-  },
-  aboutDescription: {
-    fontSize: 11,
-    lineHeight: 18,
-    color: '#52675B',
   },
   footer: {
     textAlign: 'center',
     fontSize: 11,
-    color: '#91A097',
+    marginTop: 8,
   },
 });

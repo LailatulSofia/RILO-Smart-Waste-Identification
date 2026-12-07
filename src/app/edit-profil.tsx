@@ -1,70 +1,158 @@
 
-import { Feather } from '@expo/vector-icons';
-import { router, useFocusEffect } from 'expo-router';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
   View,
   Text,
-  TextInput,
   ScrollView,
   Pressable,
   StyleSheet,
-  SafeAreaView,
-  Alert,
+  TextInput,
+  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  Modal,
+  Animated,
+  Easing,
 } from 'react-native';
 
-type ProfileData = {
-  name: string;
-  email: string;
-  phone: string;
-  joinedAt: string;
-};
+import { Feather } from '@expo/vector-icons';
+import { router, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-const PROFILE_KEY = '@rilo_profile';
+import { useAppSettings } from '@/contexts/app-settings-context';
+import { lightColors, darkColors } from '@/constants/theme';
+import { supabase } from '@/lib/supabase';
 
-const defaultProfile: ProfileData = {
-  name: 'sofia123',
-  email: '',
-  phone: '',
-  joinedAt: 'November 2026',
-};
+type PopupType = 'success' | 'error';
 
 export default function EditProfilScreen() {
-  const [name, setName] = useState(defaultProfile.name);
-  const [email, setEmail] = useState(defaultProfile.email);
-  const [phone, setPhone] = useState(defaultProfile.phone);
-  const [joinedAt, setJoinedAt] = useState(defaultProfile.joinedAt);
+  const { themeMode, language, t } = useAppSettings();
+  const insets = useSafeAreaInsets();
+
+  const c = themeMode === 'dark' ? darkColors : lightColors;
+  const isDark = themeMode === 'dark';
+
+  const secondaryTextColor = isDark ? '#B7C8BE' : '#708077';
+
+  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const [usernameError, setUsernameError] = useState('');
+  const [phoneError, setPhoneError] = useState('');
+
+  // Popup notification
+  const [popupVisible, setPopupVisible] = useState(false);
+  const [popupType, setPopupType] = useState<PopupType>('success');
+  const [popupMessage, setPopupMessage] = useState('');
+
+  const popupScale = useRef(new Animated.Value(0.85)).current;
+  const popupOpacity = useRef(new Animated.Value(0)).current;
+
+  // Menampilkan popup
+  const showPopup = (type: PopupType, message: string) => {
+    setPopupType(type);
+    setPopupMessage(message);
+    setPopupVisible(true);
+
+    popupScale.setValue(0.85);
+    popupOpacity.setValue(0);
+
+    Animated.parallel([
+      Animated.spring(popupScale, {
+        toValue: 1,
+        friction: 7,
+        tension: 70,
+        useNativeDriver: true,
+      }),
+      Animated.timing(popupOpacity, {
+        toValue: 1,
+        duration: 200,
+        easing: Easing.out(Easing.ease),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
+  // Menutup popup
+  const closePopup = () => {
+    Animated.parallel([
+      Animated.timing(popupScale, {
+        toValue: 0.9,
+        duration: 120,
+        useNativeDriver: true,
+      }),
+      Animated.timing(popupOpacity, {
+        toValue: 0,
+        duration: 120,
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
+      setPopupVisible(false);
+    });
+  };
+
+  // Mengambil data profil dari Supabase
   const loadProfile = useCallback(async () => {
     try {
-      const savedProfile = await AsyncStorage.getItem(PROFILE_KEY);
+      setLoading(true);
 
-      if (savedProfile) {
-        const data: ProfileData = {
-          ...defaultProfile,
-          ...JSON.parse(savedProfile),
-        };
+      setUsernameError('');
+      setPhoneError('');
 
-        setName(
-          data.name === 'Pengguna RILO'
-            ? 'sofia123'
-            : data.name || 'sofia123'
-        );
-        setEmail(data.email || '');
-        setPhone(data.phone || '');
-        setJoinedAt(data.joinedAt || defaultProfile.joinedAt);
-      } else {
-        setName(defaultProfile.name);
-        setEmail('');
-        setPhone('');
-        setJoinedAt(defaultProfile.joinedAt);
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
+
+      if (authError || !authData.user) {
+        showPopup('error', t('loginRequired'));
+        return;
       }
-    } catch {
-      Alert.alert('Terjadi Kesalahan', 'Data profil gagal dimuat.');
+
+      const user = authData.user;
+
+      setEmail(user.email || '');
+
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('username, phone')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      const initialUsername =
+        data?.username ||
+        user.user_metadata?.username ||
+        'Pengguna RILO';
+
+      const initialPhone = data?.phone || '';
+
+      setUsername(initialUsername);
+      setPhone(initialPhone);
+
+      // Membuat profil jika belum tersedia
+      if (!data) {
+        const { error: insertError } = await supabase
+          .from('profiles')
+          .insert({
+            id: user.id,
+            username: initialUsername,
+            phone: initialPhone,
+          });
+
+        if (insertError) throw insertError;
+      }
+    } catch (error) {
+      console.error('Gagal memuat profil:', error);
+
+      showPopup('error', t('profileLoadError'));
+    } finally {
+      setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useFocusEffect(
     useCallback(() => {
@@ -72,317 +160,572 @@ export default function EditProfilScreen() {
     }, [loadProfile])
   );
 
+  // Perubahan nama pengguna
+  const handleUsernameChange = (value: string) => {
+    setUsername(value);
+    setUsernameError('');
+  };
+
+  // Perubahan nomor telepon
+  const handlePhoneChange = (value: string) => {
+    setPhone(value);
+    setPhoneError('');
+  };
+
+  // Menyimpan perubahan profil
   const handleSave = async () => {
-    if (!name.trim()) {
-      Alert.alert('Nama wajib diisi', 'Silakan masukkan nama pengguna.');
-      return;
+    setUsernameError('');
+    setPhoneError('');
+
+    const cleanName = username.trim();
+    const cleanPhone = phone.trim();
+
+    let hasError = false;
+
+    if (!cleanName) {
+      setUsernameError(t('usernameRequired'));
+      hasError = true;
     }
 
-    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      Alert.alert('Email tidak valid', 'Periksa kembali alamat email kamu.');
-      return;
+    if (
+      cleanPhone &&
+      !/^[0-9+\-\s]{8,16}$/.test(cleanPhone)
+    ) {
+      setPhoneError(t('phoneInvalid'));
+      hasError = true;
     }
 
-    if (phone.trim() && !/^[0-9+\-\s]{8,16}$/.test(phone.trim())) {
-      Alert.alert('Nomor HP tidak valid', 'Periksa kembali nomor telepon kamu.');
-      return;
-    }
+    if (hasError) return;
 
     try {
       setSaving(true);
 
-      const updatedProfile: ProfileData = {
-        name: name.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        joinedAt,
-      };
+      const { data: authData, error: authError } =
+        await supabase.auth.getUser();
 
-      await AsyncStorage.setItem(
-        PROFILE_KEY,
-        JSON.stringify(updatedProfile)
-      );
+      if (authError || !authData.user) {
+        showPopup('error', t('loginRequired'));
+        return;
+      }
 
-      Alert.alert(
-        'Berhasil',
-        'Informasi profil berhasil diperbarui.',
-        [
+      const { error } = await supabase
+        .from('profiles')
+        .upsert(
           {
-            text: 'OK',
-            onPress: () => router.back(),
+            id: authData.user.id,
+            username: cleanName,
+            phone: cleanPhone,
           },
-        ]
-      );
-    } catch {
-      Alert.alert(
-        'Gagal Menyimpan',
-        'Terjadi kesalahan saat menyimpan perubahan profil.'
-      );
+          { onConflict: 'id' }
+        );
+
+      if (error) throw error;
+
+      setUsername(cleanName);
+      setPhone(cleanPhone);
+
+      showPopup('success', t('profileSaveSuccess'));
+    } catch (error) {
+      console.error('Gagal menyimpan profil:', error);
+
+      showPopup('error', t('profileSaveError'));
     } finally {
       setSaving(false);
     }
   };
 
-  const FormField = ({
+  // Komponen input
+  const Field = ({
     label,
-    icon,
     value,
     onChangeText,
     placeholder,
-    keyboardType = 'default',
-    autoCapitalize = 'sentences',
+    icon,
+    editable = true,
+    error,
+    helper,
   }: {
     label: string;
-    icon: keyof typeof Feather.glyphMap;
     value: string;
-    onChangeText: (value: string) => void;
-    placeholder: string;
-    keyboardType?: 'default' | 'email-address' | 'phone-pad';
-    autoCapitalize?: 'none' | 'sentences' | 'words';
+    onChangeText?: (value: string) => void;
+    placeholder?: string;
+    icon: keyof typeof Feather.glyphMap;
+    editable?: boolean;
+    error?: string;
+    helper?: string;
   }) => (
     <View style={styles.fieldContainer}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+      <Text style={[styles.label, { color: c.text }]}>
+        {label}
+      </Text>
 
-      <View style={styles.inputContainer}>
-        <Feather name={icon} size={18} color="#708077" />
+      <View
+        style={[
+          styles.inputWrapper,
+          {
+            backgroundColor: editable ? c.surface : c.background,
+            borderColor: error ? '#D94B4B' : c.border,
+          },
+        ]}
+      >
+        <Feather
+          name={icon}
+          size={18}
+          color={secondaryTextColor}
+        />
+
         <TextInput
-          style={styles.input}
           value={value}
           onChangeText={onChangeText}
           placeholder={placeholder}
-          placeholderTextColor="#A0AAA3"
-          keyboardType={keyboardType}
-          autoCapitalize={autoCapitalize}
+          placeholderTextColor={secondaryTextColor}
+          editable={editable && !saving}
+          autoCapitalize={icon === 'user' ? 'words' : 'none'}
+          keyboardType={
+            icon === 'phone' ? 'phone-pad' : 'default'
+          }
+          style={[
+            styles.input,
+            { color: c.text },
+            !editable && { opacity: 0.65 },
+          ]}
         />
       </View>
+
+      {error ? (
+        <Text style={styles.fieldError}>
+          {error}
+        </Text>
+      ) : helper ? (
+        <Text style={[styles.helperText, { color: secondaryTextColor }]}>
+          {helper}
+        </Text>
+      ) : null}
     </View>
   );
 
   return (
-    <SafeAreaView style={styles.container}>
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
+    <View
+      style={[
+        styles.container,
+        { backgroundColor: c.background },
+      ]}
+    >
+      {/* Header mengikuti Bantuan & FAQ */}
+      <View
+        style={[
+          styles.headerSafeArea,
+          {
+            paddingTop: insets.top,
+            backgroundColor: c.surface,
+            borderBottomColor: c.border,
+          },
+        ]}
       >
-        {/* Header */}
-        <View style={styles.pageHeader}>
+        <View style={styles.header}>
           <Pressable
-            style={styles.backButton}
             onPress={() => router.back()}
+            style={styles.backButton}
+            hitSlop={10}
           >
-            <Feather name="arrow-left" size={21} color="#174F3B" />
+            <Feather
+              name="arrow-left"
+              size={21}
+              color={c.text}
+            />
           </Pressable>
 
-          <View style={styles.headerText}>
-            <Text style={styles.pageTitle}>Edit Profil</Text>
-            <Text style={styles.pageSubtitle}>
-              Perbarui informasi akun kamu
-            </Text>
-          </View>
-        </View>
-
-        {/* Avatar */}
-        <View style={styles.avatarSection}>
-          <View style={styles.avatar}>
-            <Feather name="user" size={38} color="#236B4A" />
-          </View>
-          <Text style={styles.avatarDescription}>
-            Informasi profil pengguna RILO
+          <Text style={[styles.headerTitle, { color: c.text }]}>
+            {t('editProfileTitle')}
           </Text>
         </View>
+      </View>
 
-        {/* Form */}
-        <View style={styles.formCard}>
-          <Text style={styles.sectionTitle}>Informasi Pribadi</Text>
-          <Text style={styles.sectionDescription}>
-            Lengkapi informasi berikut untuk memperbarui profil.
-          </Text>
-
-          <FormField
-            label="Nama Pengguna"
-            icon="user"
-            value={name}
-            onChangeText={setName}
-            placeholder="Masukkan nama pengguna"
-          />
-
-          <FormField
-            label="Alamat Email"
-            icon="mail"
-            value={email}
-            onChangeText={setEmail}
-            placeholder="Masukkan alamat email"
-            keyboardType="email-address"
-            autoCapitalize="none"
-          />
-
-          <FormField
-            label="Nomor Telepon"
-            icon="phone"
-            value={phone}
-            onChangeText={setPhone}
-            placeholder="Masukkan nomor telepon"
-            keyboardType="phone-pad"
-          />
-
-          <Text style={styles.helperText}>
-            Email dan nomor telepon boleh dikosongkan jika belum ingin
-            menambahkannya.
-          </Text>
-        </View>
-
-        {/* Save Button */}
-        <Pressable
-          style={[
-            styles.saveButton,
-            saving && styles.saveButtonDisabled,
-          ]}
-          onPress={handleSave}
-          disabled={saving}
+      <KeyboardAvoidingView
+        style={styles.keyboard}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={styles.content}
         >
-          <Feather name="save" size={17} color="#FFFFFF" />
-          <Text style={styles.saveButtonText}>
-            {saving ? 'Menyimpan...' : 'Simpan Perubahan'}
+          <Text style={[styles.title, { color: c.text }]}>
+            {t('personalInformation')}
           </Text>
-        </Pressable>
 
-        <Text style={styles.footer}>
-          RILO • Smart Waste Identification
-        </Text>
-      </ScrollView>
-    </SafeAreaView>
+          <Text
+            style={[
+              styles.description,
+              { color: secondaryTextColor },
+            ]}
+          >
+            {t('personalInformationDescription')}
+          </Text>
+
+          {loading ? (
+            <ActivityIndicator
+              color={c.accent}
+              size="large"
+              style={styles.loader}
+            />
+          ) : (
+            <>
+              <View
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: c.surface,
+                    borderColor: c.border,
+                  },
+                ]}
+              >
+                <Field
+                  label={t('username')}
+                  value={username}
+                  onChangeText={handleUsernameChange}
+                  placeholder={t('usernamePlaceholder')}
+                  icon="user"
+                  error={usernameError}
+                />
+
+                <Field
+                  label={t('emailAddress')}
+                  value={email}
+                  icon="mail"
+                  editable={false}
+                  helper={t('emailManagedByAuth')}
+                />
+
+                <Field
+                  label={t('phoneNumber')}
+                  value={phone}
+                  onChangeText={handlePhoneChange}
+                  placeholder={t('phonePlaceholder')}
+                  icon="phone"
+                  error={phoneError}
+                  helper={t('optionalContact')}
+                />
+              </View>
+
+              {/* Tombol simpan */}
+              <Pressable
+                onPress={handleSave}
+                disabled={saving}
+                style={[
+                  styles.saveButton,
+                  {
+                    backgroundColor: c.accent,
+                    opacity: saving ? 0.7 : 1,
+                  },
+                ]}
+              >
+                {saving ? (
+                  <>
+                    <ActivityIndicator
+                      color="#FFFFFF"
+                      size="small"
+                    />
+                    <Text style={styles.saveButtonText}>
+                      {t('saving')}
+                    </Text>
+                  </>
+                ) : (
+                  <>
+                    <Feather
+                      name="save"
+                      size={17}
+                      color="#FFFFFF"
+                    />
+                    <Text style={styles.saveButtonText}>
+                      {t('saveChanges')}
+                    </Text>
+                  </>
+                )}
+              </Pressable>
+
+              {/* Tombol kembali */}
+              <Pressable
+                onPress={() => router.back()}
+                disabled={saving}
+                style={styles.cancelButton}
+              >
+                <Text
+                  style={[
+                    styles.cancelButtonText,
+                    { color: c.accent },
+                  ]}
+                >
+                  {language === 'en'
+                    ? 'Back to Profile'
+                    : 'Kembali ke Profil'}
+                </Text>
+              </Pressable>
+            </>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+
+      {/* CUSTOM POPUP NOTIFICATION */}
+      <Modal
+        visible={popupVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={closePopup}
+      >
+        <View style={styles.popupOverlay}>
+          <Animated.View
+            style={[
+              styles.popupCard,
+              {
+                backgroundColor: c.surface,
+                borderColor: c.border,
+                opacity: popupOpacity,
+                transform: [{ scale: popupScale }],
+              },
+            ]}
+          >
+            {/* Ikon popup */}
+            <View
+              style={[
+                styles.popupIcon,
+                {
+                  backgroundColor:
+                    popupType === 'success'
+                      ? isDark
+                        ? '#214B35'
+                        : '#E2F4E8'
+                      : isDark
+                        ? '#522B2B'
+                        : '#FCE8E8',
+                },
+              ]}
+            >
+              <Feather
+                name={
+                  popupType === 'success'
+                    ? 'check-circle'
+                    : 'alert-circle'
+                }
+                size={35}
+                color={
+                  popupType === 'success'
+                    ? '#2E9D60'
+                    : '#D94B4B'
+                }
+              />
+            </View>
+
+            {/* Judul popup */}
+            <Text
+              style={[
+                styles.popupTitle,
+                { color: c.text },
+              ]}
+            >
+              {popupType === 'success'
+                ? language === 'en'
+                  ? 'Success!'
+                  : 'Berhasil!'
+                : language === 'en'
+                  ? 'Something went wrong'
+                  : 'Terjadi Kesalahan'}
+            </Text>
+
+            {/* Pesan popup */}
+            <Text
+              style={[
+                styles.popupMessage,
+                { color: secondaryTextColor },
+              ]}
+            >
+              {popupMessage}
+            </Text>
+
+            {/* Tombol popup */}
+            <Pressable
+              onPress={closePopup}
+              style={[
+                styles.popupButton,
+                { backgroundColor: c.accent },
+              ]}
+            >
+              <Text style={styles.popupButtonText}>
+                {language === 'en' ? 'Got it' : 'Mengerti'}
+              </Text>
+            </Pressable>
+          </Animated.View>
+        </View>
+      </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F5F8F5',
   },
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 18,
-    paddingBottom: 35,
+
+  // Header
+  headerSafeArea: {
+    borderBottomWidth: 1,
   },
-  pageHeader: {
+  header: {
+    height: 58,
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 25,
+    paddingHorizontal: 20,
+    gap: 14,
   },
   backButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 13,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#E2EAE4',
-  },
-  headerText: {
-    marginLeft: 13,
-  },
-  pageTitle: {
-    fontSize: 21,
-    fontWeight: '700',
-    color: '#174F3B',
-  },
-  pageSubtitle: {
-    fontSize: 12,
-    color: '#708077',
-    marginTop: 3,
-  },
-  avatarSection: {
-    alignItems: 'center',
-    marginBottom: 25,
-  },
-  avatar: {
-    width: 82,
-    height: 82,
-    borderRadius: 41,
-    backgroundColor: '#E9F3EC',
-    alignItems: 'center',
+    width: 35,
+    height: 35,
     justifyContent: 'center',
   },
-  avatarDescription: {
-    fontSize: 12,
-    color: '#708077',
-    marginTop: 10,
-  },
-  formCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 19,
-    borderWidth: 1,
-    borderColor: '#E2EAE4',
-  },
-  sectionTitle: {
-    fontSize: 17,
+  headerTitle: {
+    fontSize: 16,
     fontWeight: '700',
-    color: '#174F3B',
   },
-  sectionDescription: {
-    fontSize: 12,
-    color: '#708077',
-    marginTop: 5,
-    marginBottom: 22,
-    lineHeight: 18,
+
+  // Content
+  keyboard: {
+    flex: 1,
+  },
+  content: {
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    paddingBottom: 35,
+    gap: 13,
+    width: '100%',
+    maxWidth: 950,
+    alignSelf: 'center',
+  },
+  title: {
+    fontSize: 23,
+    fontWeight: '800',
+    lineHeight: 30,
+  },
+  description: {
+    fontSize: 13,
+    lineHeight: 20,
+    marginBottom: 7,
+  },
+
+  // Form
+  card: {
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1.5,
+    gap: 17,
   },
   fieldContainer: {
-    marginBottom: 19,
+    gap: 8,
   },
-  fieldLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#405449',
-    marginBottom: 9,
+  label: {
+    fontSize: 13,
+    fontWeight: '700',
   },
-  inputContainer: {
-    minHeight: 48,
+  inputWrapper: {
+    minHeight: 49,
+    borderWidth: 1,
+    borderRadius: 11,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAF8',
-    borderWidth: 1,
-    borderColor: '#E2EAE4',
-    borderRadius: 11,
     paddingHorizontal: 13,
     gap: 11,
   },
   input: {
     flex: 1,
     fontSize: 13,
-    color: '#263B30',
     paddingVertical: 11,
   },
   helperText: {
     fontSize: 11,
-    color: '#89958D',
     lineHeight: 17,
-    marginTop: -2,
   },
+  fieldError: {
+    color: '#D94B4B',
+    fontSize: 11,
+    lineHeight: 17,
+  },
+  loader: {
+    paddingVertical: 45,
+  },
+
+  // Save button
   saveButton: {
+    minHeight: 50,
+    borderRadius: 13,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#236B4A',
-    borderRadius: 12,
-    paddingVertical: 14,
-    marginTop: 22,
     gap: 9,
-  },
-  saveButtonDisabled: {
-    opacity: 0.6,
+    marginTop: 8,
   },
   saveButtonText: {
     color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 14,
+    fontWeight: '700',
   },
-  footer: {
+  cancelButton: {
+    minHeight: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelButtonText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+
+  // Popup
+  popupOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.48)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 28,
+  },
+  popupCard: {
+    width: '100%',
+    maxWidth: 360,
+    borderRadius: 22,
+    paddingHorizontal: 24,
+    paddingTop: 28,
+    paddingBottom: 24,
+    alignItems: 'center',
+    borderWidth: 1,
+  },
+  popupIcon: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 17,
+  },
+  popupTitle: {
+    fontSize: 19,
+    fontWeight: '800',
     textAlign: 'center',
-    fontSize: 11,
-    color: '#91A097',
-    marginTop: 25,
+    marginBottom: 9,
+  },
+  popupMessage: {
+    fontSize: 13,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginBottom: 24,
+  },
+  popupButton: {
+    width: '100%',
+    minHeight: 46,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  popupButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });

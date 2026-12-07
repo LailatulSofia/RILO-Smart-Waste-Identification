@@ -502,6 +502,7 @@ function createStyles(
       textAlign: 'center',
       fontSize: 11,
       marginTop: 25,
+      paddingBottom: 25,
     },
 
     errorContainer: {
